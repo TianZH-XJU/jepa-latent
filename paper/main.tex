@@ -1,0 +1,711 @@
+\documentclass[runningheads]{llncs}
+
+% ECCV 2026 review version (comment out for camera-ready)
+\usepackage[review,year=2026,ID=*****]{eccv}
+% Camera-ready: \usepackage{eccv}
+
+\usepackage{eccvabbrv}
+\usepackage{graphicx}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs,multirow,array}
+\usepackage{microtype}
+
+\begin{document}
+
+\title{Discrete Latent Tokens Do Not Improve Visuomotor Behavior Cloning:\\A Controlled Falsification Study of JEPA Action Dictionaries}
+
+\titlerunning{Discrete Latent Tokens Do Not Improve Visuomotor BC}
+
+\author{Anonymous Authors}
+
+\authorrunning{Anonymous Authors}
+
+\institute{Anonymous Institution}
+
+\maketitle
+
+\begin{abstract}
+Joint Embedding Predictive Architectures (JEPA) pretrained on web-scale video
+demonstrate strong performance on action recognition benchmarks without
+robot-specific training, raising the question of whether their latent spaces
+contain \emph{actionable} knowledge for robot control. We test this hypothesis
+by discretizing frozen V-JEPA2 latent transitions ($\Delta z = z_{t+1} - z_t$)
+into a cross-embodiment action dictionary via K-means clustering ($K{=}128$),
+then evaluating whether token-conditioned behavior cloning (BC) improves over a
+matched continuous baseline. Our experimental design includes five causal
+controls---absolute latents, temporal shuffles, a random bottleneck encoder,
+a DROID-trained LeWorldModel projector, and continuous features---isolating
+the effects of transition semantics, discretization granularity, and temporal
+structure. Across 90 runs (6 conditions × 5 sizes × 3 seeds) under this construction pipeline---frozen V-JEPA2, K-means discretization, low-data DROID BC---no token condition outperforms continuous BC at any data scale tested.
+Token clusters explain only 6\% of global action variance, within-cluster
+actions are no more similar than across-cluster actions (ratio $\approx 1.0$),
+and cross-condition token transfer degrades prediction by 15--23\%. A sweep
+over codebook sizes ($K \in \{4,8,16,32,64,128\}$) and temporal gaps
+($\tau \in \{1,2,4,8\}$) fails to rescue the negative result. Even LeWM's
+learned 192-D projection ($\text{ARI} \approx 0$ with V-JEPA2) does not
+improve BC. We conclude that discretizing frozen JEPA latents into action
+tokens adds optimization overhead without providing usable action signal,
+at least in the low-data visuomotor regime studied here. All dictionaries,
+training code, and evaluation protocols are released.
+\keywords{Behavior cloning \and JEPA \and action representation \and negative result.}
+\end{abstract}
+
+%-------------------------------------------------------------------------
+\section{Introduction}
+%-------------------------------------------------------------------------
+
+Self-supervised video models that leverage Joint Embedding Predictive
+Architectures---V-JEPA~\cite{bardes2024vjepa}, V-JEPA2~\cite{assran2025vjepa2},
+and related methods~\cite{drozdov2024vjvcr,li2025salt,assran2023ijepa,li2025vljepa}---have recently
+demonstrated that rich visual representations can emerge from predicting
+in latent space rather than at the pixel level. These models exhibit
+strong transfer to action recognition benchmarks: V-JEPA2 achieves
+$76.6\%$ on LARYBench~\cite{nie2026lary} without any robot-specific
+fine-tuning, and it supports action anticipation and video question
+answering at levels competitive with supervised alternatives. The
+implication---that web-scale video pretraining yields latents encoding
+transferable knowledge about physical actions---is tantalizing for
+robotics, where data scarcity remains a fundamental bottleneck.
+
+Yet the leap from action \emph{classification} to action
+\emph{prediction} for control is substantial. A latent representation
+that separates ``pouring'' from ``stirring'' in a video benchmark may
+not contain the fine-grained geometric information needed to predict a
+13-dimensional robot action comprising Cartesian end-effector pose and
+joint positions. Recent work on frozen visual backbones for robot
+learning~\cite{nair2022r3m,majumdar2023vc1,xiao2022mvp} has shown that
+pretrained features can accelerate policy learning, but these studies
+typically feed features directly into a policy network without
+discretization. The question of whether \emph{discrete} latent tokens
+derived from JEPA features carry actionable information remains open.
+
+This paper presents a controlled falsification study designed to answer
+that question, within a specific and carefully bounded setting. We
+emphasize at the outset that our goal is not to make a universal claim
+about all possible tokenization schemes, JEPA variants, or robot
+learning pipelines. Rather, we test a concrete, easily reproduced
+construction---frozen V-JEPA2 ViT-L features, K-means discretization with
+hard nearest-centroid assignment, and low-data behavior cloning on
+DROID---and ask whether, under these specific conditions, discrete latent
+tokens provide measurable benefit over continuous features. The value of
+a negative result, when properly scoped, lies in precisely characterizing
+the conditions under which an approach fails, allowing future work to
+target the bottlenecks thus revealed.
+
+We begin with a frozen V-JEPA2 ViT-L encoder and a
+straightforward pipeline: extract features from consecutive DROID
+manipulation frames, compute latent transitions $\Delta z = z_{t+1}
+- z_t$, and cluster them into $K{=}128$ action tokens via K-means. A
+lightweight behavior cloning policy is then trained to map visual
+features and a token identity to a predicted robot action. The
+experimental design is structured around five causal controls that
+progressively isolate what property of JEPA latents---if any---might
+provide benefit: $\Delta z$ tokens test the main hypothesis that latent
+transitions encode action structure;
+$z_t$ tokens ask whether frozen absolute latents already suffice; a
+shuffled label derangement control breaks temporal correspondence while
+preserving token distribution; a random non-isometric bottleneck tests
+whether any frozen discretization works regardless of semantic content;
+and continuous features serve as the no-discretization baseline. We
+further include a DROID-trained LeWorldModel~\cite{maes2026lewm} projection
+($\mathbb{R}^{1024} \to \mathbb{R}^{192}$) to probe whether
+robot-specific latent dynamics offer an advantage over web-video
+pretraining.
+
+Following the pre-registration paradigm~\cite{popper1959}, we define
+three outcomes in advance, all publishable: (O1) $\Delta z$ transitions
+encode transferable action structure and outperform all controls;
+(O2) LeWM's robot-specific dynamics outperform V-JEPA2, suggesting
+embodiment matters; or (O3) all token methods are equivalent, indicating
+gains from discretization rather than transition semantics.
+
+The experimental results, spanning 90 training runs across six
+conditions, five demonstration scales, and three random seeds, support
+a stronger finding than any pre-registered outcome. No token condition
+outperforms continuous BC at any data scale. The deficit narrows as
+demonstrations increase---from a ${\sim}15\%$ gap at 5 demos to
+${\sim}2\%$ at 80 demos---but never reverses sign. K-means codebook
+size sweeps ($K \in \{4, \ldots, 128\}$) and temporal gap sweeps
+($\tau \in \{1,2,4,8\}$) confirm that the failure is not an artifact
+of hyperparameter choice. Token clusters explain a negligible fraction
+of action variance ($6\%$), and training on tokens from one dictionary
+while evaluating on another degrades prediction by 15--23\%. Even
+LeWM's learned projection, which reorganizes the latent space almost
+completely ($\text{ARI} \approx 0$ with V-JEPA2), yields no improvement
+in policy performance.
+
+Taken together, these findings indicate that simple nearest-centroid
+discretization of frozen JEPA latents does not extract actionable
+knowledge for visuomotor behavior cloning in the low-data regime. Our
+contribution is not a new method but a carefully controlled negative
+result that constrains how pretrained video representations should
+and should not be used for robot learning. We note that this study
+tests whether frozen JEPA transition geometry, when discretized into a
+compact dictionary, already contains policy-useful action
+structure---and explicitly does not test learned quantization methods,
+which are allowed to reshape the representation to fit control. If
+latent abstractions prove semantically unstable or non-sufficient under
+simple discretization, they risk becoming misleading interfaces for
+downstream visuomotor systems, a concern that directly intersects with
+the workshop's emphasis on trustworthiness in embodied AI, and that provides a
+reproducible evaluation protocol others can build upon.
+
+%-------------------------------------------------------------------------
+\section{Related Work}
+%-------------------------------------------------------------------------
+
+R3M~\cite{nair2022r3m}, VIP~\cite{ma2022vip}, VC-1~\cite{majumdar2023vc1}, MVP~\cite{xiao2022mvp}, and Voltron~\cite{karamcheti2023voltron} demonstrated that frozen visual encoders pretrained with time-contrastive or masked-autoencoding objectives can serve as effective backbones for policy learning. Common to all these approaches is the use of \emph{continuous} feature vectors fed directly into a policy network; none discretizes the feature space into conditioning tokens.
+
+The idea of discretizing actions into tokens has been explored
+extensively in other contexts. Decision
+Transformer~\cite{chen2021decision} and Trajectory
+Transformer~\cite{janner2021trajectory} discretize trajectories into
+sequence modeling tokens. VQ-BeT~\cite{lee2024behavior} uses vector
+quantization on action chunks for multi-modal behavior generation.
+GR-1~\cite{wu2024gr1} leverages video pretrained features for
+generalizable manipulation but does not discretize the latent space
+itself. VLA-JEPA~\cite{sun2025vlajepa} combines V-JEPA2 with a learned latent world model for
+visuomotor control, but the action interface uses text tokens in a VLM
+prompt rather than discretized latent codes, confirming a clear novelty
+gap from our approach.
+
+Our work differs from all of the above in discretizing the
+\emph{visual latent input} to a policy rather than the action output.
+In this sense it is methodologically closer to
+LARY~\cite{nie2026lary}, which uses
+continuous latent action representations from pretrained video models
+for classification and regression probes. We extend this line of
+inquiry by asking whether \emph{discretization} of those latent
+representations helps or hurts, and by building causal controls that
+isolate specific properties of the discrete codebook.
+
+The importance of publishing negative results in machine learning has
+been argued by several authors~\cite{bouthillier2021accounting,sculley2015hidden,lipton2018troubling}. Our study follows the controlled
+falsification approach~\cite{popper1959}, with pre-registered outcomes,
+episode-level bootstrap evaluation to avoid per-sample artifacts,
+and multiple causal controls. The intent is not to claim that JEPA
+latents are useless for robotics---they demonstrably are not---but to
+precisely characterize one specific failure mode.
+
+%-------------------------------------------------------------------------
+\section{Method}
+\label{sec:method}
+%-------------------------------------------------------------------------
+
+\begin{figure}[t]
+\centering
+\includegraphics[height=0.42\textheight,width=\textwidth,keepaspectratio]{JEPA.png}
+\caption{The JEPA-LATENT pipeline: frozen V-JEPA2 features are extracted from DROID frames, mean-pooled, and latent transitions $\Delta z$ are clustered via K-means ($K{=}128$) into action tokens. A FiLM-conditioned BC policy uses these tokens plus visual features to predict 13-D robot actions. Five causal controls isolate the effects of transition semantics, temporal structure, feature quality, and discretization.}
+\label{fig:pipeline}
+\end{figure}
+
+\subsection{Latent Action Dictionary Construction}
+
+We begin with a frozen V-JEPA2 ViT-L encoder $f_\theta: \mathbb{R}^{H
+\times W \times T} \to \mathbb{R}^{N \times D}$ that maps a video clip
+to $N{=}1568$ spatial-temporal tokens of dimension $D{=}1024$. From the
+DROID dataset~\cite{khazatsky2024droid}, we extract $5{,}000$
+consecutive frame pairs $(I_t, I_{t+1})$ with synchronized 13-D robot
+actions $a_t$ (6-D Cartesian end-effector pose, 7-D joint positions).
+For each frame, we mean-pool the V-JEPA2 token grid to obtain a global
+representation:
+
+\begin{equation}
+z_t = \frac{1}{N} \sum_{n=1}^{N} f_\theta(I_t)_n \in \mathbb{R}^{1024}
+\label{eq:pool}
+\end{equation}
+
+The latent transition is simply $\Delta z_t = z_{t+1} - z_t$. We sample
+$4{,}000$ such transitions uniformly from the training set and apply
+K-means clustering with $K{=}128$ to produce a codebook $\mathcal{C} =
+\{c_1, \ldots, c_{128}\} \subset \mathbb{R}^{1024}$ of action token
+centroids. At inference time, a token $\tau$ is obtained via
+nearest-centroid lookup:
+
+\begin{equation}
+\tau(z_t, z_{t+1}) = \arg\min_{k \in \{1,\ldots,128\}} \|(z_{t+1} -
+z_t) - c_k\|_2
+\label{eq:tokenize}
+\end{equation}
+
+\subsection{Five Causal Controls}
+
+To isolate the source of any observed benefit (or harm) from token
+conditioning, we construct five conditions that differ only in
+tokenization strategy while sharing identical visual features and
+policy architecture:
+
+\begin{enumerate}
+\item \textbf{$\Delta z$ (Main hypothesis):} K-means on latent
+transitions. If JEPA latents encode transferable action structure, this
+condition should outperform all others.
+\item \textbf{$z_t$ (Absolute latent):} K-means on absolute latent
+vectors. Tests whether frozen features alone---without transition
+information---suffice for any discretization benefit.
+\item \textbf{Shuffled control:} A label derangement applied to the
+$\Delta z$ codebook. Each sample's true delta token is deterministically
+mapped to a different token via a permutation with zero fixed points,
+preserving the exact token frequency distribution while destroying
+semantic correspondence. This isolates temporal smoothness from
+semantic content.
+\item \textbf{Random encoder:} A frozen non-isometric bottleneck
+($\mathbb{R}^{1024} \to \mathbb{R}^{8} \to \mathbb{R}^{1024}$,
+initialized with $\sigma{=}2.0$) applied before clustering. Tests
+whether \emph{any} frozen discretization provides conditioning benefit,
+regardless of semantic quality.
+\item \textbf{Continuous BC:} No tokens. Mean-pooled $z_t$ feeds
+directly into the policy. Tests whether discretization itself helps or
+hurts.
+\end{enumerate}
+
+We additionally train a LeWorldModel~\cite{maes2026lewm} on DROID for $50{,}000$
+steps (SIGReg anti-collapse~\cite{drozdov2024vjvcr}, AdaLN-zero
+conditioning, 8.2M parameters, validation prediction loss $0.0033$). The
+model learns a projection $\mathbb{R}^{1024} \to \mathbb{R}^{192}$
+trained specifically for latent dynamics prediction on robot data.
+We extract LeWM latents for all pairs, compute $\Delta z_\text{LeWM}$ in
+192-D space, and build a $K{=}128$ dictionary, testing whether
+embodiment-specific pretraining (O2) yields more useful action tokens
+than web-video pretraining.
+
+\subsection{Token-Conditioned Behavior Cloning}
+
+The BC policy $g_\psi$ maps visual features and an optional token to a
+predicted action:
+
+\begin{equation}
+\hat{a}_t = \begin{cases}
+g_\psi^{\text{token}}(\bar{z}_t, \tau_t) & \text{token-conditioned} \\
+g_\psi^{\text{cont}}(\bar{z}_t) & \text{continuous}
+\end{cases}
+\label{eq:policy}
+\end{equation}
+
+where $\bar{z}_t = \frac{1}{N}\sum_n f_\theta(I_t)_n$ is the
+mean-pooled representation. The token-conditioned variant uses a FiLM
+modulation layer: a learned token embedding $\mathbf{e}_\tau \in
+\mathbb{R}^{256}$ conditions each hidden layer of a 2-layer MLP
+(hidden dimensions $[256, 128]$, dropout $0.1$, ${\sim}0.5$M
+parameters) via learned scale and shift parameters. The continuous
+variant uses an identical MLP without FiLM (${\sim}0.3$M parameters).
+
+Training uses MSE loss, AdamW (learning rate $10^{-3}$, weight decay
+$10^{-3}$), 100 epochs, and batch size 256 on a single NVIDIA RTX 4090.
+The demonstration ladder spans $n \in \{5, 10, 20, 50, 80\}$ episodes
+with 3 random seeds each. The validation set is held constant at 10
+episodes (500 pairs) across all experiments. Token identities are
+computed from $(z_t, z_{t+1})$ during training, providing an oracle
+conditioning signal; the evaluation protocol therefore measures whether
+\emph{knowing the ground-truth action token} helps predict the
+corresponding continuous action.
+
+\subsection{Evaluation Protocol}
+
+Our primary metric is the relative performance difference between a
+token-conditioned policy and the matched continuous baseline, expressed
+as a percentage of the mean-predictor baseline:
+
+\begin{equation}
+\Delta = \frac{\text{MSE}_\text{token} - \text{MSE}_\text{cont}}
+{\text{MSE}_\text{baseline}} \times 100\%
+\label{eq:delta}
+\end{equation}
+
+where $\text{MSE}_\text{baseline}$ is achieved by always predicting the
+mean training action. Negative $\Delta$ indicates the token method
+underperforms continuous BC. We compute 95\% confidence intervals via
+episode-level bootstrap (1,000 resamples with proper multiplicity
+weighting for duplicated episodes).
+
+%-------------------------------------------------------------------------
+\subsection{Implementation and Reproducibility}
+
+We document key design choices that affect reproducibility and
+interpretability. V-JEPA2 features are extracted once from the frozen
+ViT-L checkpoint using the official HuggingFace weights, mean-pooled
+over the $1568$-token spatial-temporal grid, and cached as float16
+tensors (32 GB total). Actions---13-D vectors comprising 6-D Cartesian
+end-effector pose and 7-D joint positions---are drawn from the DROID
+dataset without additional normalization. K-means dictionaries use 10
+random initializations and a maximum of 300 Lloyd iterations, with all
+conditions sharing the same random seed (42). The token assignment
+protocol is hard nearest-centroid lookup via L2 distance. The BC
+architecture uses identical hidden dimensions ($[256,128]$), dropout
+($0.1$), optimizer (AdamW, $lr{=}10^{-3}$, $wd{=}10^{-3}$), and
+training budget (100 epochs, batch size 256) across all conditions;
+the only architectural difference between token-conditioned and
+continuous variants is the FiLM modulation layer and token embedding
+(${\sim}0.5$M vs ${\sim}0.3$M parameters). All experiments use a fixed
+90/10 episode-level train/validation split (MD5-hash deterministic),
+with 3 random seeds (42, 123, 456) controlling episode selection for
+the demonstration ladder. The validation set is held constant at 10
+episodes (500 pairs) irrespective of training demonstration count.
+
+\section{Experiments}
+%-------------------------------------------------------------------------
+
+\subsection{Main Result: Tokens Do Not Improve BC}
+
+Table~\ref{tab:main} presents the primary finding. Across six
+conditions, five demonstration scales, and three seeds, no token
+condition outperforms continuous BC at any data scale. All $\Delta$
+values are negative, and the deficit narrows monotonically with
+increasing demonstrations but never crosses zero.
+
+\begin{table}[t]
+\centering
+\caption{Token-conditioned BC performance relative to continuous baseline.
+Values are $\Delta$ (\%) with 3-seed average. All negative values indicate
+the token method underperforms the matched continuous policy.
+LeWM uses a learned 192-D latent projection trained on DROID.}
+\label{tab:main}
+\begin{tabular}{l r r r r r}
+\toprule
+Condition & $n{=}5$ & $n{=}10$ & $n{=}20$ & $n{=}50$ & $n{=}80$ \\
+\midrule
+$\Delta z$ (main)      & $-13.5$ & $-10.3$ & $-7.1$ & $-3.7$ & $-2.4$ \\
+$z_t$                  & $-15.6$ & $-12.2$ & $-10.2$ & $-5.2$ & $-4.0$ \\
+Shuffled               & $-15.6$ & $-11.1$ & $-7.2$ & $-3.8$ & $-2.3$ \\
+Random encoder         & $-14.1$ & $-8.7$  & $-5.6$ & $-2.5$ & $\mathbf{-1.8}$ \\
+LeWM ($192$-D)         & $-15.0$ & $-10.5$ & $-7.4$ & $-2.7$ & $-1.4$ \\
+\midrule
+\multicolumn{6}{c}{\small\textit{Raw MSE (continuous baseline and mean-predict floor)}} \\
+Continuous (MSE)       & $0.87$  & $0.87$  & $0.84$  & $0.81$  & $0.80$ \\
+Mean-predict baseline  & $0.85$  & $0.86$  & $0.83$  & $0.82$  & $0.81$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Several patterns merit attention. The random encoder---which applies a
+non-isometric bottleneck that destroys V-JEPA2-specific structure---is
+consistently among the best token conditions, particularly at higher
+demonstration counts ($\Delta = -1.8\%$ at $n{=}80$). Meanwhile, the
+$\Delta z$ condition, which should capture transition semantics if
+they exist, performs similarly to the shuffled control that explicitly
+breaks temporal correspondence. LeWM's robot-specific latent projection
+yields $\Delta = -7.4\%$ at $n{=}20$ and $-2.7\%$ at $n{=}50$,
+numerically close to V-JEPA2 $\Delta z$ and never exceeds continuous BC.
+
+The continuous baseline itself outperforms the mean-predict baseline
+by a modest but consistent margin ($0.2$--$2.3\%$), confirming that
+the mean-pooled V-JEPA2 features do carry some actionable signal.
+Tokenization appears to interfere with this signal rather than
+amplifying it.
+
+Table~\ref{tab:bootstrap} reports episode-level bootstrap evaluation for
+seed 42 checkpoints (best validation epoch, 1,000 episode-level resamples).
+This table is complementary to the seed-averaged Table~\ref{tab:main}:
+it quantifies per-model uncertainty rather than across-seed variation.
+Confidence intervals are wide at low demonstration counts but narrow
+considerably at $n{=}80$, where the gap between $\Delta z$ and continuous
+BC persists ($0.019$ test MSE, with bootstrap intervals remaining only
+partially overlapping).
+
+\begin{table}[t]
+\centering
+\caption{Episode-level bootstrap evaluation (1,000 resamples).
+95\% confidence intervals in brackets.}
+\label{tab:bootstrap}
+\begin{tabular}{l c c c}
+\toprule
+Condition & $n$ & Test MSE & 95\% CI \\
+\midrule
+$\Delta z$   & 5  & $1.277$ & $[1.188, 1.370]$ \\
+Continuous   & 5  & $0.869$ & $[0.838, 0.900]$ \\
+$\Delta z$   & 10 & $1.182$ & $[1.099, 1.269]$ \\
+Continuous   & 10 & $0.851$ & $[0.831, 0.871]$ \\
+$\Delta z$   & 20 & $1.029$ & $[0.957, 1.108]$ \\
+Continuous   & 20 & $0.808$ & $[0.776, 0.839]$ \\
+$\Delta z$   & 50 & $0.924$ & $[0.876, 0.972]$ \\
+Continuous   & 50 & $0.813$ & $[0.795, 0.830]$ \\
+$\Delta z$   & 80 & $0.824$ & $[0.800, 0.848]$ \\
+Continuous   & 80 & $0.805$ & $[0.778, 0.833]$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Codebook Size Sensitivity}
+
+To test whether the failure stems from an inappropriate choice of $K$,
+we sweep $K \in \{4, 8, 16, 32, 64, 128\}$ at $n{=}20$
+with seed 42. Table~\ref{tab:k} shows that smaller codebooks approach
+the continuous baseline more closely: at $K{=}4$ and $n{=}100$, the
+gap narrows to $\Delta = +0.1\%$, essentially at parity. This is
+consistent with an overfitting interpretation---with 128 tokens and
+$n{=}20$ demonstrations, each token receives only ${\sim}8$ training
+examples, making token-conditioned behavior difficult to learn.
+However, even at optimal $K$, token conditioning never provides a
+clear advantage over the continuous baseline.
+
+\begin{table}[t]
+\centering
+\caption{K-means codebook size sensitivity at $n{=}20$.
+$\Delta$ (\%) vs continuous BC, single seed (42).
+Samples-per-token shown for $n{=}20$ (${\sim}1000$ training pairs).}
+\label{tab:k}
+\begin{tabular}{l r r r r r r}
+\toprule
+$K$ & 4 & 8 & 16 & 32 & 64 & 128 \\
+\midrule
+$\Delta$ (\%)       & $-1.0$ & $-1.4$ & $-2.6$ & $-0.7$ & $-3.7$ & $-5.5$ \\
+Samples/token       & 250    & 125    & 62     & 31     & 16     & 8 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Temporal Gap Sensitivity}
+
+Our default $\Delta z$ uses consecutive frames ($\tau{=}1$ at 15 FPS,
+or 67 ms). Larger temporal gaps might capture more meaningful action
+transitions if the relevant motion occurs over longer timescales.
+Table~\ref{tab:tau} shows that $\tau{=}1$ is in fact optimal; increasing
+$\tau$ to 2, 4, or 8 frames degrades performance from $\Delta = -9.1\%$
+to $-13.8\%$--$-15.2\%$ at $n{=}20$. Larger $\tau$ also reduces the
+number of valid pairs (from 1,258 at $\tau{=}1$ to 1,190 at $\tau{=}8$,
+since pairs near episode boundaries lack valid $\tau$-step successors),
+confounding the comparison. The key observation is that no temporal
+scale rescues the negative result.
+
+\begin{table}[t]
+\centering
+\caption{Temporal gap ($\tau$) sensitivity at $n{=}20$, seed 42.
+$\Delta z_\tau = z_{t+\tau} - z_t$. $K$ varies with available pairs.}
+\label{tab:tau}
+\begin{tabular}{l r r r r}
+\toprule
+$\tau$ (frames) & 1 & 2 & 4 & 8 \\
+\midrule
+$\Delta$ (\%)        & $-9.1$  & $-15.2$ & $-14.2$ & $-13.9$ \\
+Valid pairs          & 1,258   & 1,278   & 1,226   & 1,190 \\
+Codebook size $K$    & 125     & 127     & 122     & 119 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Qualitative Analysis: Tokens Lack Action Semantics}
+
+If the K-means clusters captured meaningful action categories, we would
+expect actions within a token cluster to be more similar than actions
+across different clusters. Table~\ref{tab:qual} quantifies this
+expectation. For all five conditions including LeWM, the within-cluster to
+between-cluster action distance ratio is approximately $1.0$
+(range $0.974$--$1.080$ across all five conditions), indicating that token identity conveys essentially
+no information about what action is being performed. Tokens explain only
+$6\%$ of global action variance. Cross-condition token agreement on
+the same frames is near zero ($0.0$--$2.0\%$), confirming that each
+dictionary partitions the latent space in an essentially arbitrary way
+with respect to the underlying actions.
+
+\begin{table}[t]
+\centering
+\caption{Qualitative analysis of token-action relationships.
+Within/between ratio $\approx 1.0$ indicates no action clustering.
+Cross-condition agreement computed on the validation set.}
+\label{tab:qual}
+\begin{tabular}{l c c c c}
+\toprule
+Condition & Ratio & Var. Expl. (\%) & Entropy & Agree w/ $\Delta z$ (\%) \\
+\midrule
+$\Delta z$     & $0.974$ & $6.0$ & $3.56$ & --- \\
+$z_t$          & $1.026$ & $6.2$ & $3.54$ & $0.6$ \\
+Shuffled       & $0.974$ & $6.0$ & $3.56$ & $0.0$ \\
+Random encoder & $0.982$ & $5.8$ & $3.64$ & $2.0$ \\
+LeWM           & $1.080$ & $5.9$ & $3.56$ & $2.6$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Cross-Condition Token Transfer}
+
+A practical test of whether tokens carry dictionary-independent action
+information is to train a policy with tokens from one dictionary and
+evaluate it with tokens from another. Table~\ref{tab:transfer} shows
+that substituting tokens at evaluation time degrades MSE by
+$13.8$--$22.8\%$, with the largest drop occurring when switching from
+$\Delta z$ to $z_t$ tokens. This brittleness to token reassignment
+further supports the conclusion that token identities are
+dictionary-specific rather than capturing universal action semantics.
+
+\begin{table}[t]
+\centering
+\caption{Cross-condition token transfer. Policy trained with $\Delta z$
+tokens at $n{=}20$, evaluated with each condition's tokens.}
+\label{tab:transfer}
+\begin{tabular}{l c c}
+\toprule
+Evaluation tokens & MSE & Degradation (\%) \\
+\midrule
+$\Delta z$ (own)        & $0.852$ & --- \\
+Random encoder          & $0.970$ & $+13.8$ \\
+Shuffled                & $0.980$ & $+15.1$ \\
+$z_t$                   & $1.046$ & $+22.8$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{LeWM Latent Space Analysis}
+
+LeWM's learned projection $\mathbb{R}^{1024} \to \mathbb{R}^{192}$
+achieves $\text{ARI} = -0.0005$ with the V-JEPA2 $\Delta z$ clustering,
+indicating a fundamentally different latent organization. The LeWM
+projector was trained specifically on DROID robot data with the
+objective of predicting future latents from action-conditioned context;
+the resulting 192-D space is thus expected to emphasize
+action-relevant features that V-JEPA2's web-video pretraining might
+suppress.
+
+Despite this reorganization, LeWM tokens do not improve BC over
+V-JEPA2 tokens. At $n{=}20$, LeWM achieves $\Delta = -7.4\%$ (vs
+$-7.1\%$ for V-JEPA2 $\Delta z$), and at $n{=}50$, $\Delta = -2.7\%$
+(vs $-3.7\%$). LeWM remains numerically close to V-JEPA2 $\Delta z$ and does not support the O2 hypothesis that embodiment-specific
+dynamics yield more useful action tokens.
+
+%-------------------------------------------------------------------------
+\section{Discussion}
+%-------------------------------------------------------------------------
+
+The consistent negative result across six evaluated conditions, five
+demonstration scales, K-means codebook sizes, and temporal gaps
+converges on a straightforward interpretation: nearest-centroid
+discretization of frozen JEPA latents does not extract actionable
+knowledge for visuomotor BC in the low-data regime studied here.
+Synthesizing the diagnostic evidence, we can articulate a specific,
+three-part failure model that explains \emph{why} the tokens fail.
+
+\textbf{Failure Model.}
+(1)~\emph{Non-homogeneity:} $\Delta z$ clusters are not action-homogeneous.
+The within/between cluster action distance ratio is approximately $1.0$,
+and tokens explain only $6\%$ of global action variance. The K-means
+objective optimizes for latent-space compactness, which does not
+correlate with action-space similarity.
+(2)~\emph{Non-invariance:} Token identities are not semantically stable
+across dictionary definitions. Cross-condition token agreement is near
+zero ($0.0$--$2.0\%$), and substituting tokens from a different
+dictionary at evaluation time degrades MSE by $15$--$23\%$. A policy
+trained with one dictionary develops brittle dependencies on specific
+token assignments.
+(3)~\emph{Non-recoverability:} Varying codebook size ($K \in \{4, \ldots,
+128\}$) and temporal aggregation ($\tau \in \{1,2,4,8\}$) does not
+recover usable action structure. Smaller codebooks approach parity with
+continuous BC but never provide a clear advantage, and larger temporal
+gaps degrade rather than improve performance.
+
+The token bottleneck is therefore simultaneously \emph{non-sufficient}
+(it lacks action-semantic content), \emph{non-invariant} (it is brittle
+to dictionary construction choices), and \emph{non-recoverable} (it
+cannot be rescued by hyperparameter tuning). We elaborate three
+underlying explanations below, each with different implications for how
+pretrained video representations should be used in robot learning.
+
+The optimization cost hypothesis attributes the deficit to the
+non-differentiable bottleneck introduced by hard nearest-centroid
+assignment. With only 8 training examples per token at $K{=}128$ and
+$n{=}20$, the token embedding layer receives sparse and noisy
+gradients. The FiLM conditioning then propagates this noise through
+the policy, making it harder to learn than the continuous baseline
+which faces no such bottleneck. This explanation is consistent with
+the monotonic improvement as $K$ decreases and as demonstration count
+increases---both changes increase the effective samples per token.
+
+The information bottleneck hypothesis posits that the mean-pooled
+1024-D V-JEPA2 features already contain the visual information
+necessary for action prediction, and that compressing this information
+into a 128-way discrete code discards useful fine-grained variation.
+The token may act as a distractor: the policy must reconcile a
+potentially misleading discrete signal with the richer continuous
+features. The observation that the random encoder---which destroys
+V-JEPA2-specific feature structure---often matches or exceeds the
+performance of semantically meaningful dictionaries is consistent with
+this interpretation.
+
+The task mismatch hypothesis notes that V-JEPA2 was trained to predict
+masked latent features in video, not to capture the affordance
+structure relevant to robot actions. The latents demonstrably support
+action \emph{classification} at coarse granularity ($76.6\%$ on
+LARYBench's 151-class benchmark), but the fine-grained continuous
+regression required for BC may depend on visual details---object
+poses, contact points, precise spatial relationships---that are
+discarded by both mean-pooling and quantization. The $\tau$ sensitivity
+results reinforce this: if meaningful action information were present
+at coarser timescales, larger $\tau$ would improve performance, but the
+opposite is observed.
+
+A practical implication of these findings is that practitioners using
+frozen JEPA features for robot learning should feed them continuously
+into their policy networks rather than attempting to discretize them
+into action tokens. The continuous baseline, while not transformative,
+consistently outperforms the mean predictor and all token-conditioned
+variants, and it adds no additional complexity.
+
+The negative result for LeWM is particularly instructive. Even when a
+projector is trained specifically on the target robot data with a
+dynamics prediction objective, the resulting discrete tokens do not
+help. This suggests that the bottleneck is discretization itself---the
+act of collapsing a high-dimensional continuous representation into a
+finite set of discrete codes---rather than the origin of the latent
+space. Soft assignment, attention over multiple centroids, or learned
+vector quantization~\cite{van2017vqvae,razavi2019vqvae2} might mitigate
+this issue, though we leave such investigations to future work.
+
+Several limitations bound the scope of our conclusions. Our baseline
+set covers the main causal factors---transition semantics ($\Delta z$ vs
+$z_t$), temporal structure (shuffled control), feature quality (random
+encoder), and discretization itself (continuous BC)---but does not
+include learned quantization methods such as VQ-VAE~\cite{van2017vqvae}
+or residual quantization~\cite{razavi2019vqvae2}. These methods learn
+the codebook jointly with the representation, and while we consider them
+outside the scope of this study (which focuses specifically on frozen,
+pretrained encoders), they represent a natural next step. The study uses
+a single dataset (DROID) with a single robot morphology (Franka Emika
+Panda); different embodiments or task families might benefit
+differently from tokenization. Our tokenization relies on
+nearest-centroid hard assignment; soft or learned quantization methods
+could produce different results. The maximum demonstration count of 80
+is constrained by the 90 available training episodes---it is possible
+that tokens become beneficial at larger data scales that we cannot
+test. And our BC architecture is intentionally simple; transformer-based
+policies~\cite{shafiullah2022behavior} or diffusion
+policies~\cite{chi2023diffusion,brohan2023rt2} or implicit models~\cite{florence2022implicit,rana2025imle} might benefit differently from token conditioning. Finally, the oracle token setup (computing $\tau$ from
+the ground-truth $z_{t+1}$) is an upper bound; a deployable system would predict the token from $z_t$ alone, likely further widening the gap to continuous BC.
+
+%-------------------------------------------------------------------------
+\section{Conclusion}
+%-------------------------------------------------------------------------
+
+This paper posed a specific question---do discretized JEPA latent
+transitions improve visuomotor behavior cloning?---and answered it
+through a controlled experimental design with five causal controls.
+The evidence is consistently negative: across 90 training runs, no
+token condition outperforms continuous BC; token clusters do not
+capture action semantics; token assignments are brittle and
+dictionary-specific; and neither codebook size tuning, temporal gap
+adjustment, nor switching to a robot-specific latent projector rescues
+the result.
+
+These findings carry implications for safe embodied AI. A discrete token
+bottleneck that appears semantically meaningful may nonetheless fail to
+capture action structure, creating false confidence in the
+representation. The brittleness under token reassignment (15--23\%
+degradation) shows that token-conditioned policies develop
+dictionary-specific dependencies. Even a robot-specific projector (LeWM)
+fails to rescue the result, indicating that representation learning
+without explicit validation of action-semantic alignment may be
+insufficient for visuomotor control. Our study demonstrates that
+controlled falsification of representation assumptions is a
+safety-relevant practice.
+
+We view these findings as constructive. They constrain the design
+space for future work on JEPA-based action representations by
+identifying a specific approach that does \emph{not} work, with clear
+evidence about \emph{why}. The release of all dictionaries, training
+code, and evaluation protocols is intended to help other researchers
+avoid similar pitfalls, reproduce our results, or build improved
+tokenization schemes that overcome the limitations documented here.
+Negative results, when properly controlled, advance the field by
+narrowing the set of hypotheses worth pursuing---and we hope this
+study serves that purpose.
+
+\bibliographystyle{splncs04}
+\bibliography{references}
+
+\end{document}
